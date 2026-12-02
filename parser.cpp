@@ -1,18 +1,14 @@
-/*
-#include<bits/stdc++.h>
-*/
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
-#include <ostream>
+#include <stdexcept>
 #include <string>
-#include <tuple>
+#include <unordered_map>
 #include <variant>
-
-#pragma GCC optimize("O3")
 
 using namespace std;
 
@@ -43,8 +39,6 @@ using Funct7 = uint8_t;
 constexpr Funct7 F0_7 = 0b0000000;
 constexpr Funct7 F1_7 = 0b0000001;
 constexpr Funct7 F32_7 = 0b0100000;
-
-string currentPolicy = "LRU";
 
 struct R_Type {
     uint8_t rd;
@@ -141,62 +135,52 @@ map<string, int> registers = {{"zero", 0}, {"ra", 1},   {"sp", 2},   {"gp", 3}, 
                               {"t2", 7},   {"s0", 8},   {"fp", 8},   {"s1", 9},   {"a0", 10},  {"a1", 11},  {"a2", 12},
                               {"a3", 13},  {"a4", 14},  {"a5", 15},  {"a6", 16},  {"a7", 17},  {"s2", 18},  {"s3", 19},
                               {"s4", 20},  {"s5", 21},  {"s6", 22},  {"s7", 23},  {"s8", 24},  {"s9", 25},  {"s10", 26},
-                              {"s11", 27}, {"t3", 28},  {"t4", 29},  {"t5", 30},  {"t6", 31},
-
-
-                              {"r0", 0},   {"r1", 1},   {"r2", 2},   {"r3", 3},   {"r4", 4},   {"r5", 5},   {"r6", 6},
-                              {"r7", 7},   {"r8", 8},   {"r9", 8},   {"r10", 9},  {"r11", 10}, {"r11", 11}, {"r12", 12},
-                              {"r13", 13}, {"r14", 14}, {"r15", 15}, {"r16", 16}, {"r17", 17}, {"r18", 18}, {"r19", 19},
-                              {"r20", 20}, {"r21", 21}, {"r22", 22}, {"r23", 23}, {"r24", 24}, {"r25", 25}, {"r26", 26},
-                              {"r27", 27}, {"r28", 28}, {"r29", 29}, {"r30", 30}, {"r31", 31}};
-
-string trim(string s) {
-    // убирает пробелы в начале и в конце слова
-    size_t begin = 0;
-    while (begin < s.size() && isspace(s[begin])) {
-        begin++;
-    }
-    int end = s.size() - 1;
-    while (end > begin && isspace(s[end])) {
-        end--;
-    }
-    return s.substr(begin, end - begin + 1);
-}
+                              {"s11", 27}, {"t3", 28},  {"t4", 29},  {"t5", 30},  {"t6", 31}};
 
 struct Parser {
     string filename;
-    deque<Instruction> instructions;
 
     explicit Parser(string filename) { this->filename = filename; }
 
     static int get_register(string reg) {
-        if (reg[0] == 'x') {
-            return stoi(reg.substr(1));
+        if (reg.size() >= 2 && (reg[0] == 'x' || reg[0] == 'r')) {
+            string digits = reg.substr(1);
+            if (digits.find_first_not_of("0123456789") == string::npos) {
+                try {
+                    int number = stoi(digits);
+                    if (number <= 31) return number;
+                } catch (const exception &) {}
+            }
         }
-        return registers[reg];
+        auto found = registers.find(reg);
+        if (found != registers.end()) return found->second;
+        throw invalid_argument("неизвестный регистр '" + reg + "'");
     }
 
     static int parse_imm(string immStr) {
-        string s = immStr;
-        bool sign = false;
-        if (!s.empty() && s[0] == '-') {
-            sign = true;
-            s = s.substr(1);
-        }
-        int ans = (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) ? stoi(s.substr(2), nullptr, 16)
-                                                                                : stoi(s);
-        return ((sign) ? -ans : ans);
+        try {
+            size_t prefix = (immStr.size() > 0 && (immStr[0] == '-' || immStr[0] == '+')) ? 1 : 0;
+            bool hexadecimal = immStr.size() > prefix + 2 && immStr[prefix] == '0' &&
+                               (immStr[prefix + 1] == 'x' || immStr[prefix + 1] == 'X');
+            size_t end = 0;
+            long long value = stoll(immStr, &end, hexadecimal ? 16 : 10);
+            if (end == immStr.size() && value >= INT32_MIN && value <= INT32_MAX)
+                return static_cast<int32_t>(value);
+        } catch (const exception &) {}
+        throw invalid_argument("некорректное число '" + immStr + "'");
     }
 
     static uint8_t makeArg(string str) {
-        bool isNum = ((str.size() > 0) ? true : false);
+        bool isNum = !str.empty();
         for (size_t i = 0; i < str.size(); i++) {
             if (str[i] > '9' || str[i] < '0') {
                 isNum = false;
             }
         }
         if (isNum) {
-            return static_cast<uint8_t>(stoi(str));
+            int value = parse_imm(str);
+            if (value < 0 || value > 15) throw invalid_argument("аргумент fence должен быть от 0 до 15");
+            return static_cast<uint8_t>(value);
         } else {
             uint8_t ans = 0;
             for (char chr: str) {
@@ -212,12 +196,56 @@ struct Parser {
                 if (chr == 'i') {
                     ans |= 8;
                 }
+                if (chr != 'w' && chr != 'r' && chr != 'o' && chr != 'i')
+                    throw invalid_argument("некорректный аргумент fence '" + str + "'");
             }
             return ans;
         }
     }
 
     static Instruction makeInstruction(string command, deque<string> details) {
+        size_t expected = 0;
+        if (command == "add" || command == "sub" || command == "sll" || command == "slt" || command == "sltu" ||
+            command == "xor" || command == "srl" || command == "sra" || command == "or" || command == "and" ||
+            command == "mul" || command == "mulh" || command == "mulhsu" || command == "mulhu" || command == "div" ||
+            command == "divu" || command == "rem" || command == "remu" || command == "addi" || command == "slti" ||
+            command == "sltiu" || command == "xori" || command == "ori" || command == "andi" || command == "slli" ||
+            command == "srli" || command == "srai" || command == "beq" || command == "bne" || command == "blt" ||
+            command == "bge" || command == "bltu" || command == "bgeu" || command == "lb" || command == "lh" ||
+            command == "lw" || command == "lbu" || command == "lhu" || command == "jalr" || command == "sb" ||
+            command == "sh" || command == "sw") expected = 3;
+        else if (command == "jal" || command == "lui" || command == "auipc" || command == "fence") expected = 2;
+        else if (command == "ecall" || command == "ebreak" || command == "pause" || command == "fence.tso" || command == "nop") expected = 0;
+        else throw invalid_argument("неизвестная инструкция '" + command + "'");
+        if (details.size() != expected && !(command == "fence" && details.empty()))
+            throw invalid_argument("инструкция '" + command + "': ожидается " + to_string(expected) +
+                                   " операнд(а), получено " + to_string(details.size()));
+
+        if (command == "beq" || command == "bne" || command == "blt" || command == "bge" ||
+            command == "bltu" || command == "bgeu" || command == "jal") {
+            int imm = parse_imm(details.back());
+            int min = command == "jal" ? -1048576 : -4096;
+            int max = command == "jal" ? 1048574 : 4094;
+            if (imm < min || imm > max || imm % 2 != 0)
+                throw invalid_argument("смещение перехода вне диапазона или не кратно 2");
+        } else if (command == "slli" || command == "srli" || command == "srai") {
+            int imm = parse_imm(details.back());
+            if (imm < 0 || imm > 31) throw invalid_argument("величина сдвига должна быть от 0 до 31");
+        } else if (expected == 3 && command != "add" && command != "sub" && command != "sll" &&
+                   command != "slt" && command != "sltu" && command != "xor" && command != "srl" &&
+                   command != "sra" && command != "or" && command != "and" && command != "mul" &&
+                   command != "mulh" && command != "mulhsu" && command != "mulhu" && command != "div" &&
+                   command != "divu" && command != "rem" && command != "remu") {
+            int imm = parse_imm(command == "lb" || command == "lh" || command == "lw" ||
+                                command == "lbu" || command == "lhu" || command == "sb" ||
+                                command == "sh" || command == "sw" ? details[1] : details[2]);
+            if (imm < -2048 || imm > 2047)
+                throw invalid_argument("непосредственное значение должно быть от -2048 до 2047");
+        } else if (command == "lui" || command == "auipc") {
+            int imm = parse_imm(details[1]);
+            if (imm < -524288 || imm > 1048575)
+                throw invalid_argument("значение U-типа должно помещаться в 20 бит");
+        }
         if (command == "add" || command == "sub" || command == "sll" || command == "slt" || command == "sltu" ||
             command == "xor" || command == "srl" || command == "sra" || command == "or" || command == "and" ||
             command == "mul" || command == "mulh" || command == "mulhsu" || command == "mulhu" || command == "div" ||
@@ -257,6 +285,7 @@ struct Parser {
             command == "nop") {
             return makeSYSTEM(command);
         }
+        throw invalid_argument("неизвестная инструкция '" + command + "'");
     }
 
 
@@ -483,6 +512,7 @@ struct Parser {
     }
 
     static Instruction makeFENCE(string command, deque<string> details) {
+        if (details.empty()) return Instruction(command, OPC_15, Fence_Type{15, 15});
         uint8_t pred_val = makeArg(details[0]);
         uint8_t succ_val = makeArg(details[1]);
         Fence_Type ft{pred_val, succ_val};
@@ -491,36 +521,48 @@ struct Parser {
 
     static Instruction makeSYSTEM(string command) {
         System_Type sys_type(command);
-        return Instruction(command, OPC_15, sys_type);
+        return Instruction(command, command == "ecall" || command == "ebreak" ? OPC_115 : OPC_15, sys_type);
     }
 
     deque<Instruction> parse() {
         ifstream in(filename);
+        if (!in) throw runtime_error("не удалось открыть файл '" + filename + "'");
         string str;
         deque<Instruction> instructions;
+        size_t line_number = 0;
         while (getline(in, str)) {
-            if (str.size() == 0) {
-                continue;
-            }
+            ++line_number;
+            size_t comment = str.find('#');
+            size_t slash_comment = str.find("//");
+            size_t semicolon_comment = str.find(';');
+            if (slash_comment != string::npos) comment = min(comment, slash_comment);
+            if (semicolon_comment != string::npos) comment = min(comment, semicolon_comment);
+            if (comment != string::npos) str.resize(comment);
             deque<string> arguments;
-            string command;
+            string token;
             for (char c: str) {
-                if (c == ' ' || c == ',') {
-                    if (!command.empty()) {
-                        arguments.push_back(trim(command));
-                        command.clear();
+                if (isspace(static_cast<unsigned char>(c)) || c == ',' || c == '(' || c == ')') {
+                    if (!token.empty()) {
+                        arguments.push_back(token);
+                        token.clear();
                     }
                 } else {
-                    command.push_back(c);
+                    token.push_back(c);
                 }
             }
-            if (!command.empty()) {
-                arguments.push_back(trim(command));
-            }
-            command = arguments[0];
+            if (!token.empty()) arguments.push_back(token);
+            if (arguments.empty()) continue;
+            string command = arguments.front();
             arguments.pop_front();
-            instructions.push_back(makeInstruction(command, arguments));
+            if (command == "jalr" && str.find('(') != string::npos && arguments.size() == 3)
+                swap(arguments[1], arguments[2]);
+            try {
+                instructions.push_back(makeInstruction(command, arguments));
+            } catch (const exception &e) {
+                throw runtime_error("строка " + to_string(line_number) + ": " + e.what());
+            }
         }
+        if (!in.eof()) throw runtime_error("ошибка чтения файла '" + filename + "'");
         return instructions;
     }
 };
@@ -529,6 +571,21 @@ struct Parser {
 struct CPU {
     uint32_t progCount = 0;
     deque<uint32_t> registers;
+    unordered_map<uint32_t, uint8_t> memory;
+
+    uint32_t load(uint32_t address, int bytes) const {
+        uint32_t value = 0;
+        for (int i = 0; i < bytes; ++i) {
+            auto found = memory.find(address + static_cast<uint32_t>(i));
+            if (found != memory.end()) value |= static_cast<uint32_t>(found->second) << (8 * i);
+        }
+        return value;
+    }
+
+    void store(uint32_t address, uint32_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            memory[address + static_cast<uint32_t>(i)] = static_cast<uint8_t>(value >> (8 * i));
+    }
 
 
     explicit CPU() {
@@ -546,10 +603,15 @@ struct CPU {
         switch (opcode) {
             case OPC_3: {
                 I_Type i = get<I_Type>(type);
+                uint32_t address = registers[i.rs1] + static_cast<uint32_t>(i.imm);
+                int bytes = i.funct3 == F0 || i.funct3 == F4 ? 1 : i.funct3 == F1 || i.funct3 == F5 ? 2 : 4;
+                uint32_t value = load(address, bytes);
+                if (i.funct3 == F0) value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(value)));
+                if (i.funct3 == F1) value = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value)));
                 if (i.rd != 0) {
-                    registers[i.rd] = 0;
+                    registers[i.rd] = value;
                 }
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                progCount += 4;
                 break;
             }
 
@@ -561,7 +623,7 @@ struct CPU {
                     case F0: // ADDI
                     {
                         if (i.rd != 0) {
-                            registers[i.rd] = static_cast<uint32_t>(rs1_value + i.imm);
+                            registers[i.rd] = registers[i.rs1] + static_cast<uint32_t>(i.imm);
                         }
                         break;
                     }
@@ -639,23 +701,25 @@ struct CPU {
                         break;
                     }
                 }
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                progCount += 4;
                 break;
             }
 
             case OPC_23: // AUIPC
             {
                 U_Type u = get<U_Type>(type);
-                int32_t pc_signed = static_cast<int32_t>(progCount);
-
                 if (u.rd != 0) {
-                    registers[u.rd] = static_cast<uint32_t>(pc_signed + (u.imm << 12));
+                    registers[u.rd] = progCount + (static_cast<uint32_t>(u.imm) << 12);
                 }
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                progCount += 4;
                 break;
             }
             case OPC_35: {
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                S_Type s = get<S_Type>(type);
+                uint32_t address = registers[s.rs1] + static_cast<uint32_t>(s.imm);
+                store(address, registers[s.rs2], s.funct3 == F0 ? 1 : s.funct3 == F1 ? 2 : 4);
+                progCount += 4;
+                break;
             }
             case OPC_51: {
                 R_Type r = get<R_Type>(type);
@@ -668,7 +732,7 @@ struct CPU {
                             case F0_7: // ADD
                             {
                                 if (r.rd != 0) {
-                                    registers[r.rd] = static_cast<uint32_t>(srs1 + srs2);
+                                    registers[r.rd] = registers[r.rs1] + registers[r.rs2];
                                 }
                                 break;
                             }
@@ -676,7 +740,7 @@ struct CPU {
                             case F32_7: // SUB
                             {
                                 if (r.rd != 0) {
-                                    registers[r.rd] = static_cast<uint32_t>(srs1 - srs2);
+                                    registers[r.rd] = registers[r.rs1] - registers[r.rs2];
                                 }
                                 break;
                             }
@@ -728,7 +792,8 @@ struct CPU {
                             case F1_7: // MULHSU
                             {
                                 if (r.rd != 0) {
-                                    uint64_t big = static_cast<int64_t>(srs1) * static_cast<uint64_t>(registers[r.rs2]);
+                                    uint64_t big = static_cast<uint64_t>(static_cast<int64_t>(srs1) *
+                                                                         static_cast<int64_t>(registers[r.rs2]));
                                     uint64_t write = static_cast<uint64_t>(big >> 32);
                                     registers[r.rd] = static_cast<uint32_t>(write);
                                 }
@@ -754,9 +819,8 @@ struct CPU {
                             case F1_7: // MULHU
                             {
                                 if (r.rd != 0) {
-                                    uint64_t big =
-                                            static_cast<uint64_t>(srs1) * static_cast<uint64_t>(registers[r.rs2]);
-                                    /// вообще может не влезть!!!
+                                    uint64_t big = static_cast<uint64_t>(registers[r.rs1]) *
+                                                   static_cast<uint64_t>(registers[r.rs2]);
                                     uint64_t write = static_cast<uint64_t>(big >> 32);
                                     registers[r.rd] = static_cast<uint32_t>(write);
                                 }
@@ -781,7 +845,9 @@ struct CPU {
                             {
                                 if (r.rd != 0) {
                                     if (registers[r.rs2] != 0) {
-                                        registers[r.rd] = static_cast<uint32_t>((srs1 / srs2));
+                                        registers[r.rd] = srs1 == INT32_MIN && srs2 == -1
+                                                                  ? static_cast<uint32_t>(INT32_MIN)
+                                                                  : static_cast<uint32_t>(srs1 / srs2);
                                     } else {
                                         registers[r.rd] = 4294967295U;
                                     }
@@ -841,7 +907,8 @@ struct CPU {
                             {
                                 if (r.rd != 0) {
                                     if (registers[r.rs2] != 0) {
-                                        registers[r.rd] = static_cast<uint32_t>((srs1 % srs2));
+                                        registers[r.rd] = srs1 == INT32_MIN && srs2 == -1
+                                                                  ? 0U : static_cast<uint32_t>(srs1 % srs2);
                                     } else {
                                         registers[r.rd] = registers[r.rs1];
                                     }
@@ -877,7 +944,7 @@ struct CPU {
                         break;
                     }
                 }
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                progCount += 4;
                 break;
             }
 
@@ -888,7 +955,7 @@ struct CPU {
                 if (u.rd != 0) {
                     registers[u.rd] = (static_cast<uint32_t>(u.imm)) << 12;
                 }
-                progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                progCount += 4;
                 break;
             }
 
@@ -919,9 +986,9 @@ struct CPU {
                         break;
                 }
                 if (chahge_counter) {
-                    progCount = static_cast<uint32_t>(static_cast<int32_t>(progCount) + b.imm);
+                    progCount += static_cast<uint32_t>(b.imm);
                 } else {
-                    progCount = static_cast<int32_t>(static_cast<int32_t>(progCount) + 4);
+                    progCount += 4;
                 }
                 break;
             }
@@ -929,10 +996,11 @@ struct CPU {
             case OPC_103: // JALR
             {
                 I_Type i = get<I_Type>(type);
+                uint32_t target = (registers[i.rs1] + static_cast<uint32_t>(i.imm)) & ~1U;
                 if (i.rd != 0) {
                     registers[i.rd] = progCount + 4;
                 }
-                progCount = static_cast<uint32_t>(static_cast<int32_t>(registers[i.rs1]) + i.imm) & 4294967294U;
+                progCount = target;
                 break;
             }
 
@@ -942,17 +1010,23 @@ struct CPU {
                 if (u.rd != 0) {
                     registers[u.rd] = progCount + 4;
                 }
-                progCount = static_cast<uint32_t>((static_cast<int32_t>(progCount) + u.imm));
+                progCount += static_cast<uint32_t>(u.imm);
 
                 break;
             }
-            default:;
-                // OPC_15 и OPC_115 не нужны
+            case OPC_15:
+                progCount += 4;
+                break;
+            case OPC_115:
+                throw runtime_error("выполнена системная инструкция '" + instr.name + "' без обработчика ловушек");
+            default:
+                throw runtime_error("неподдерживаемый код операции");
         }
     }
 
     deque<uint32_t> totalRun(deque<Instruction> instructions) {
         while (true) {
+            if (progCount % 4 != 0) throw runtime_error("счётчик команд не выровнен по 4 байтам");
             if (progCount / 4 >= instructions.size()) {
                 break;
             }
@@ -965,21 +1039,33 @@ struct CPU {
 
 
 int main(int argc, char *argv[]) {
-    string asm_filename = "no_file";
+    try {
+    string asm_filename;
 
     for (int i = 1; i < argc; i++) {
         if (static_cast<string>(argv[i]) == "--asm") {
             if (i + 1 < argc) {
                 asm_filename = argv[++i];
+            } else {
+                throw invalid_argument("после --asm требуется имя файла");
             }
+        } else {
+            throw invalid_argument("неизвестный аргумент '" + string(argv[i]) + "'");
         }
     }
+    if (asm_filename.empty()) throw invalid_argument("укажите файл программы: --asm <файл>");
 
     Parser parser(asm_filename);
     deque<Instruction> instructions = parser.parse();
     CPU CPU_LRU{};
     auto lru = CPU_LRU.totalRun(instructions);
-    for (int i = 0; i < lru.size(); i++) {
+    for (size_t i = 0; i < lru.size(); i++) {
         cout << lru[i] << " ";
+    }
+    cout << endl;
+    return 0;
+    } catch (const exception &e) {
+        cerr << "Ошибка: " << e.what() << endl;
+        return 1;
     }
 }
