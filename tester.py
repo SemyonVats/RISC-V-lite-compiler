@@ -1,3 +1,76 @@
+import sys
+import random
+import subprocess
+import threading
+import queue
+import time
+import re
+
+
+MASK64 = (1 << 64) - 1
+MASK8 = (1 << 8) - 1
+
+LIMITS = {
+    "U": 5,
+    "Q 0": 15,
+    "Q 1": 15,
+    "Q 2": 15,
+    "Q 3": 50
+}
+
+COST = {
+    "LOADI": 1,
+    "ADD": 1,
+    "SUB": 1,
+    "SHL": 1,
+    "SHR": 1,
+    "AND": 1,
+    "OR": 1,
+    "MUL": 8,
+    "STORE": 1
+}
+
+ARG_COUNT = {
+    "LOADI": 2,
+    "ADD": 3,
+    "SUB": 3,
+    "SHL": 3,
+    "SHR": 3,
+    "AND": 3,
+    "OR": 3,
+    "MUL": 3,
+    "STORE": 1
+}
+
+TIMEOUT = 2
+
+
+# Эмулятор сопроцессора
+class Processor:
+
+    def __init__(self):
+        self.reg = {
+            "R1": 0,
+            "R2": 0,
+            "R3": 0,
+            "R4": 0
+        }
+
+    def get(self, r):
+        if r not in self.reg:
+            raise ValueError(f"Неизвестный регистр: {r}")
+
+        return self.reg[r]
+
+    def set(self, r, value):
+        if r not in self.reg:
+            raise ValueError(f"Неизвестный регистр: {r}")
+
+        mask = MASK8 if r == "R4" else MASK64
+
+        self.reg[r] = value & mask
+
+    def number(self, s):
         if not re.fullmatch(r"[0-9]+", s):
             raise ValueError(f"Некорректное число: {s}")
 
@@ -6,7 +79,7 @@
     def shift(self, s):
         n = self.number(s)
 
-        if not 0 <= n <= 31:
+        if not 0 <= n <= 63:
             raise ValueError(f"Недопустимый сдвиг: {n}")
 
         return n
